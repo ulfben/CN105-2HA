@@ -1,9 +1,14 @@
+# Mitsubishi LN35 - CN105-2HA hardware v1.1 module.
+# Fork of SteCheFr/CN105-2HA. Changes from the vendor file are marked "LOCAL:".
+# Keep n/prefix as-is: the entity names (and HA unique IDs) are built from them.
 substitutions:
   n: "1"
   prefix: "CLIM"
   hard_version: "2.0"
   soft_version: "1.1"
-  remote_temp_sensor: sensor.my_room_temperature # Homeassistant sensor providing remote temperature
+  # LOCAL: points at a min_max helper in HA (mean of Heru, Shelly H&T, Ngenic hall).
+  # Change which sensors feed it in HA; this ID never has to change.
+  remote_temp_sensor: sensor.livingroom_reference_temperature
 
 esphome:
   name: "clim${n}"
@@ -19,15 +24,19 @@ uart:
     tx_pin: GPIO21
 
 external_components:
-  - source: github://echavet/MitsubishiCN105ESPHome
+  # LOCAL: pinned to a release (vendor tracks main). July 2026 factory build was ~2026.5.x.
+  - source: github://echavet/MitsubishiCN105ESPHome@2026.11.1
 
 wifi:
   ssid: !secret wifi_ssid
   password: !secret wifi_password
-  output_power: 8.5dBm
+  # LOCAL: vendor cap was 8.5dBm. Stepping up 11 -> 13 -> 15 dBm in separate flashes,
+  # watching the Uptime sensor for resets (brownout from the CN105 supply).
+  # 2026-12-05: 8.5 -> 11
+  output_power: 11dBm
   ap:
     ssid: "AP-2HA"
-    password: "abcd1234"
+    password: !secret clim1_fallback_ap_password  # LOCAL: vendor default "abcd1234" is public
   reboot_timeout: 30s
 
 captive_portal:
@@ -67,10 +76,11 @@ sensor:
     update_interval: 120s
 
   - platform: homeassistant
+    id: remote_temp  # LOCAL: referenced by the use_external_temp switch
     name: "${prefix}${n}_Remote Temperature Sensor"
     entity_id: ${remote_temp_sensor}
     internal: false
-    disabled_by_default: true
+    disabled_by_default: false  # LOCAL: visible, so the value being forwarded can be checked in HA
     device_class: temperature
     state_class: measurement
     unit_of_measurement: "°C"
@@ -82,11 +92,35 @@ sensor:
       - throttle: 30s
     on_value:
       then:
-        - logger.log:
-            level: INFO
-            format: "Remote temperature received from HA: %.1f C"
-            args: ["x"]
-        - lambda: "id(hp).set_remote_temperature(x);"
+        # LOCAL: only forward while the "Use external temperature" switch is on,
+        # and never forward NaN (HA sends that when the source is unavailable).
+        - if:
+            condition:
+              lambda: "return id(use_external_temp).state && !std::isnan(x);"
+            then:
+              - logger.log:
+                  level: INFO
+                  format: "Remote temperature received from HA: %.1f C"
+                  args: ["x"]
+              - lambda: "id(hp).set_remote_temperature(x);"
+
+# LOCAL: choose between the HA reference sensor and the unit's own sensor from HA.
+# Off sends 0, which the cn105 driver treats as "use internal sensor" (same as its timeout fallback).
+switch:
+  - platform: template
+    id: use_external_temp
+    name: "${prefix}${n}_Use External Temperature"
+    icon: mdi:home-thermometer-outline
+    entity_category: config
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+    on_turn_on:
+      - lambda: |-
+          if (id(remote_temp).has_state() && !std::isnan(id(remote_temp).state)) {
+            id(hp).set_remote_temperature(id(remote_temp).state);
+          }
+    on_turn_off:
+      - lambda: "id(hp).set_remote_temperature(0);"
 
 ota:
   platform: esphome
@@ -139,7 +173,9 @@ climate:
         target_temperature: 1
         current_temperature: 0.5
     fahrenheit_compatibility: "disabled"
-    remote_temperature_timeout: 30min
+    # LOCAL: vendor 30min. HA only pushes on change, so a steady room could trip
+    # the fallback to the internal sensor; 2h still catches a dead source.
+    remote_temperature_timeout: 2h
     remote_temperature_keepalive_interval: 20s
     update_interval: 2s
     debounce_delay: 100ms
