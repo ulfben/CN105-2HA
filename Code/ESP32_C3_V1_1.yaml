@@ -170,7 +170,8 @@ climate:
       min_temperature: 10
       max_temperature: 31
       temperature_step:
-        target_temperature: 1
+        # LOCAL: vendor 1. The LN35 takes half degrees, as in the MELCloud app.
+        target_temperature: 0.5
         current_temperature: 0.5
     fahrenheit_compatibility: "disabled"
     # LOCAL: vendor 30min. HA only pushes on change, so a steady room could trip
